@@ -1,0 +1,46 @@
+rules_version = '2';
+// Règles de sécurité du CRM Nalisse.
+// - Seuls les membres listés dans config/equipe accèdent aux données.
+// - Les comptes-rendus (echangesTexte) ne sont lisibles que par leur auteur et par les admins.
+// - Seuls les admins modifient l'équipe ; la toute première équipe est créée par le premier connecté.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function equipePath() { return /databases/$(database)/documents/config/equipe; }
+    function signedIn() { return request.auth != null && request.auth.token.email != null; }
+    function email() { return request.auth.token.email.lower(); }
+    function membres() { return get(equipePath()).data.membres; }
+    function isTeam() { return signedIn() && exists(equipePath()) && email() in membres(); }
+    function me() { return membres()[email()]; }
+    function isAdmin() { return isTeam() && me().admin == true; }
+
+    match /config/equipe {
+      allow read: if signedIn();
+      allow create: if signedIn() && !exists(equipePath())
+        && request.resource.data.membres.keys().size() == 1
+        && request.resource.data.membres[email()].admin == true;
+      allow update: if isAdmin() && email() in request.resource.data.membres;
+      allow delete: if false;
+    }
+
+    match /echangesTexte/{id} {
+      allow read: if isAdmin() || (isTeam() && resource.data.auteur == me().id);
+      allow create: if isTeam() && (isAdmin() || request.resource.data.auteur == me().id);
+      allow update, delete: if isAdmin() || (isTeam() && resource.data.auteur == me().id);
+    }
+
+    match /prefs/{uid} {
+      allow read: if isTeam();
+      allow write: if isTeam() && uid == me().id;
+    }
+
+    match /usage/{mois} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /{col}/{id} {
+      allow read, write: if isTeam()
+        && col in ['contacts', 'structures', 'echanges', 'rappels', 'projets', 'campagnes', 'mails', 'journal', 'refs'];
+    }
+  }
+}
